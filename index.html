@@ -1,0 +1,289 @@
+<!doctype html>
+<html lang="ru">
+<head>
+  <meta charset="utf-8" />
+  <meta name="viewport" content="width=device-width,initial-scale=1" />
+  <title>Web Workers и Notifications</title>
+  <style>
+    body{font-family:system-ui,Segoe UI,Arial;background:#f6f6f7;margin:0}
+    .wrap{max-width:1050px;margin:16px auto;padding:0 12px}
+    h2{margin:0 0 10px;font-size:20px}
+    .box{background:#fff;border:1px solid #ddd;border-radius:12px;padding:12px;margin:12px 0}
+    .row{display:flex;gap:10px;flex-wrap:wrap;align-items:center;margin:8px 0}
+    button,input,select{padding:10px 12px;font-size:14px}
+    button{cursor:pointer}
+    .muted{color:#666;font-size:12px}
+    .msg{padding:10px 12px;border-radius:10px;border:1px solid #ddd;background:#fafafa}
+    .msg.ok{border-color:#bfe5c9;background:#f1fff5}
+    .msg.err{border-color:#f2b7b7;background:#fff3f3}
+    .grid{display:grid;grid-template-columns:repeat(2,1fr);gap:12px}
+    @media (max-width:900px){ .grid{grid-template-columns:1fr} }
+    canvas{width:100%;max-width:100%;height:280px;border:1px solid #eee;border-radius:12px;background:#fff}
+    pre{margin:0;background:#f6f6f6;border-radius:12px;padding:10px;max-height:220px;overflow:auto;white-space:pre-wrap;word-break:break-word}
+    .pill{font-size:12px;color:#666;border:1px solid #ddd;border-radius:999px;padding:2px 8px}
+  </style>
+</head>
+<body>
+  <div class="wrap">
+    <h2>Web Workers и Notifications</h2>
+
+    <div class="box">
+      <div class="row">
+        <strong>История браузера</strong>
+        <span class="pill" id="path"></span>
+      </div>
+
+      <div class="row">
+        <button onclick="go('/home')">Home</button>
+        <button onclick="go('/canvas')">Canvas</button>
+        <button onclick="go('/worker')">Worker</button>
+        <button onclick="history.back()">Назад</button>
+        <button onclick="history.forward()">Вперёд</button>
+      </div>
+
+      <div id="view" class="msg muted">Содержимое</div>
+    </div>
+
+    <div class="grid">
+      <div class="box">
+        <div class="row">
+          <strong>Canvas и анимация</strong>
+          <span class="muted">requestAnimationFrame</span>
+        </div>
+
+        <div class="row">
+          <button onclick="toggleAnim()">Старт или стоп</button>
+          <button onclick="resetAnim()">Сброс</button>
+          <span class="muted" id="fps"></span>
+        </div>
+
+        <canvas id="cv" width="900" height="320"></canvas>
+
+        <div class="muted">Анимация продолжает работать во время вычислений в воркере</div>
+      </div>
+
+      <div class="box">
+        <div class="row">
+          <strong>Web Worker</strong>
+          <span class="muted">фоновые вычисления</span>
+        </div>
+
+        <div class="row">
+          <label class="muted">Сложность</label>
+          <input id="n" type="number" min="20000" step="10000" value="120000" style="width:160px" />
+          <button onclick="startWork()">Запуск</button>
+          <button onclick="cancelWork()">Остановка</button>
+        </div>
+
+        <div class="row">
+          <button onclick="askNotify()">Разрешение уведомлений</button>
+          <button onclick="testNotify()">Тест уведомления</button>
+        </div>
+
+        <div id="wmsg" class="msg muted">Состояние</div>
+
+        <div class="row">
+          <span class="muted">Лог</span>
+        </div>
+        <pre id="log"></pre>
+      </div>
+    </div>
+  </div>
+
+  <script>
+    const pathEl = document.getElementById("path")
+    const view = document.getElementById("view")
+    const wmsg = document.getElementById("wmsg")
+    const logEl = document.getElementById("log")
+
+    function setMsg(el, text, ok){
+      el.classList.remove("ok","err","muted")
+      el.textContent = text
+      if (ok === true) el.classList.add("msg","ok")
+      else if (ok === false) el.classList.add("msg","err")
+      else el.classList.add("msg","muted")
+    }
+
+    function addLog(s){
+      const t = new Date().toLocaleTimeString()
+      logEl.textContent = `[${t}] ${s}\n` + logEl.textContent
+    }
+
+    const routes = {
+      "/": "Home",
+      "/home": "Home",
+      "/canvas": "Canvas",
+      "/worker": "Worker"
+    }
+
+    function currentRoute(){
+      const p = location.pathname.replace(/\/+$/,"") || "/"
+      return routes[p] ? p : "/"
+    }
+
+    function renderRoute(){
+      const r = currentRoute()
+      pathEl.textContent = r
+      if (r === "/home") setMsg(view, "Раздел Home", null)
+      else if (r === "/canvas") setMsg(view, "Раздел Canvas", null)
+      else if (r === "/worker") setMsg(view, "Раздел Worker", null)
+      else setMsg(view, "Раздел Home", null)
+    }
+
+    function go(path){
+      history.pushState({ path }, "", path)
+      renderRoute()
+    }
+
+    window.addEventListener("popstate", () => renderRoute())
+    renderRoute()
+
+    const cv = document.getElementById("cv")
+    const ctx = cv.getContext("2d")
+    const fpsEl = document.getElementById("fps")
+
+    let run = true
+    let x = 80
+    let y = 120
+    let vx = 2.6
+    let vy = 1.9
+    let last = performance.now()
+    let acc = 0
+    let frames = 0
+
+    function step(now){
+      const dt = now - last
+      last = now
+
+      if (run) {
+        x += vx
+        y += vy
+
+        if (x < 30 || x > cv.width - 30) vx *= -1
+        if (y < 30 || y > cv.height - 30) vy *= -1
+
+        ctx.clearRect(0,0,cv.width,cv.height)
+
+        ctx.fillStyle = "#111"
+        ctx.font = "16px system-ui, Arial"
+        ctx.fillText("Canvas animation", 14, 22)
+
+        ctx.beginPath()
+        ctx.arc(x, y, 22, 0, Math.PI*2)
+        ctx.fill()
+
+        ctx.fillStyle = "#666"
+        ctx.fillText("rAF active", 14, 44)
+      }
+
+      acc += dt
+      frames++
+      if (acc >= 500) {
+        const fps = Math.round(frames * 1000 / acc)
+        fpsEl.textContent = `FPS ${fps}`
+        acc = 0
+        frames = 0
+      }
+
+      requestAnimationFrame(step)
+    }
+
+    requestAnimationFrame(step)
+
+    function toggleAnim(){
+      run = !run
+    }
+
+    function resetAnim(){
+      x = 80
+      y = 120
+      vx = 2.6
+      vy = 1.9
+    }
+
+    let worker = null
+    let busy = false
+
+    function initWorker(){
+      if (worker) return
+      worker = new Worker("./worker.js")
+      worker.onmessage = (e) => {
+        const m = e.data || {}
+        if (m.type === "progress") {
+          setMsg(wmsg, `Выполнение ${m.p}%`, null)
+        }
+        if (m.type === "done") {
+          busy = false
+          setMsg(wmsg, `Завершено результат ${m.result}`, true)
+          addLog("worker done")
+          notify("Worker завершён", "Вычисления завершены")
+        }
+        if (m.type === "canceled") {
+          busy = false
+          setMsg(wmsg, "Остановка выполнена", true)
+          addLog("worker canceled")
+        }
+        if (m.type === "error") {
+          busy = false
+          setMsg(wmsg, "Ошибка вычислений", false)
+          addLog("worker error")
+        }
+      }
+      worker.onerror = () => {
+        busy = false
+        setMsg(wmsg, "Ошибка worker", false)
+        addLog("worker runtime error")
+      }
+    }
+
+    function startWork(){
+      initWorker()
+      if (busy) {
+        setMsg(wmsg, "Выполнение уже запущено", null)
+        return
+      }
+
+      const n = Number(document.getElementById("n").value || 0)
+      if (!n || n < 20000) {
+        setMsg(wmsg, "Некорректная сложность", false)
+        return
+      }
+
+      busy = true
+      setMsg(wmsg, "Запуск", null)
+      addLog("worker start " + n)
+      worker.postMessage({ type: "start", n })
+    }
+
+    function cancelWork(){
+      if (!worker || !busy) {
+        setMsg(wmsg, "Выполнение отсутствует", null)
+        return
+      }
+      worker.postMessage({ type: "cancel" })
+      setMsg(wmsg, "Запрос остановки", null)
+    }
+
+    async function askNotify(){
+      if (!("Notification" in window)) {
+        addLog("notifications not supported")
+        return
+      }
+      const p = await Notification.requestPermission()
+      addLog("notification permission " + p)
+      if (p === "granted") setMsg(wmsg, "Разрешение уведомлений получено", true)
+      else setMsg(wmsg, "Разрешение уведомлений отсутствует", false)
+    }
+
+    function testNotify(){
+      notify("Уведомление", "Проверка Notifications API")
+    }
+
+    function notify(title, body){
+      if (!("Notification" in window)) return
+      if (Notification.permission !== "granted") return
+      try { new Notification(title, { body }) } catch {}
+    }
+  </script>
+</body>
+</html>
